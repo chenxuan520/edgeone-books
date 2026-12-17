@@ -1,0 +1,46 @@
+{
+  "outputDirectory": "dist",
+  "redirects": [
+    {
+      "source": "/finance",
+      "destination": "/finance/",
+      "statusCode": 301
+    },
+    {
+      "source": "/evolution",
+      "destination": "/evolution/",
+      "statusCode": 301
+    }
+  ],
+  "headers": [
+    {
+      "source": "/build-meta.json",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, max-age=0, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/finance/assets/*",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=604800" }
+      ]
+    },
+    {
+      "source": "/evolution/assets/plates/*",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/evolution/assets/figures/*",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    }
+  ],
+  "caches": [
+    { "source": "/evolution/assets/plates/*", "cacheTtl": 31536000 },
+    { "source": "/evolution/assets/figures/*", "cacheTtl": 31536000 },
+    { "source": "/finance/assets/*", "cacheTtl": 604800 }
+  ]
+}
