@@ -14,7 +14,7 @@
 const https = require('node:https');
 const { EventEmitter } = require('node:events');
 
-const MAX_RETRIES = Number(process.env.EO_HTTP_MAX_RETRIES || 6);
+const MAX_RETRIES = Number(process.env.EO_HTTP_MAX_RETRIES || 8);
 const MAX_BUFFER_BYTES = 512 * 1024;
 const RETRY_STATUS = new Set([429, 502, 503, 504, 522, 524]);
 const RETRY_CODES = new Set([
@@ -29,8 +29,67 @@ const RETRY_CODES = new Set([
   'ENETUNREACH',
 ]);
 
-const BASE_DELAYS_MS = [1500, 3000, 5000, 8000, 12000, 16000];
+// Short initial backoff for Axios (15s total timer); full exponential backoff for fetch()
+const AXIOS_DELAYS_MS = [400, 800, 1500, 3000, 5000, 8000, 12000, 16000];
+const FETCH_DELAYS_MS = [1000, 2000, 4000, 6000, 10000, 15000, 20000, 25000];
 const origRequest = https.request.bind(https);
+const origFetch = typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
+
+if (origFetch) {
+  globalThis.fetch = async function wrappedFetch(input, init) {
+    const urlStr = typeof input === 'string'
+      ? input
+      : (input && typeof input.url === 'string' ? input.url : String(input));
+    const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    // Skip telemetry logs & non-replayable streams (e.g. ReadableStream uploads)
+    const body = init && init.body;
+    const isReplayableBody =
+      body === undefined ||
+      body === null ||
+      typeof body === 'string' ||
+      Buffer.isBuffer(body) ||
+      body instanceof Uint8Array ||
+      body instanceof ArrayBuffer ||
+      body instanceof URLSearchParams;
+    if (urlStr.includes('.cls.tencentcs.com') || !isReplayableBody) {
+      return origFetch(input, init);
+    }
+
+    let lastErr = null;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      try {
+        const res = await origFetch(input, init);
+        if (!RETRY_STATUS.has(res.status) || attempt >= MAX_RETRIES) {
+          return res;
+        }
+        try { await res.arrayBuffer(); } catch (_) {}
+        const base = FETCH_DELAYS_MS[Math.min(attempt, FETCH_DELAYS_MS.length - 1)];
+        const delay = base + Math.floor(Math.random() * 1000);
+        process.stderr.write(
+          `[eo-fetch-retry] ${method} ${urlStr} failed (HTTP ${res.status}); retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms\n`
+        );
+        await new Promise((r) => setTimeout(r, delay));
+      } catch (err) {
+        lastErr = err;
+        const msg = String((err && err.message) || '').toLowerCase();
+        const retryable =
+          isRetryableError(err) ||
+          isRetryableError(err && err.cause) ||
+          msg.includes('fetch failed');
+        if (!retryable || attempt >= MAX_RETRIES) {
+          throw err;
+        }
+        const base = FETCH_DELAYS_MS[Math.min(attempt, FETCH_DELAYS_MS.length - 1)];
+        const delay = base + Math.floor(Math.random() * 1000);
+        process.stderr.write(
+          `[eo-fetch-retry] ${method} ${urlStr} failed (${(err && err.message) || err}); retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms\n`
+        );
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
+    throw lastErr;
+  };
+}
 
 function parseArgs(args) {
   let url = null;
@@ -185,8 +244,8 @@ function wrappedHttpsRequest(...args) {
       if (attempt < MAX_RETRIES && totalBytes <= MAX_BUFFER_BYTES) {
         if (fallbackRes) { try { fallbackRes.resume(); } catch (_) {} }
         try { req.destroy(); } catch (_) {}
-        const base = BASE_DELAYS_MS[Math.min(attempt, BASE_DELAYS_MS.length - 1)];
-        const delay = base + Math.floor(Math.random() * 1000);
+        const base = AXIOS_DELAYS_MS[Math.min(attempt, AXIOS_DELAYS_MS.length - 1)];
+        const delay = base + Math.floor(Math.random() * 400);
         process.stderr.write(
           `[eo-http-retry] ${describeTarget(url, options)} failed (${reason}); retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms\n`
         );
